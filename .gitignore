@@ -1,0 +1,10 @@
+# Arduino
+build/
+*.hex
+*.elf
+*.eep
+*.map
+
+# OS
+.DS_Store
+Thumbs.db
