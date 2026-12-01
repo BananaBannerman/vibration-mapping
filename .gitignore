@@ -5,6 +5,13 @@ build/
 *.eep
 *.map
 
+# Python
+python/.venv/
+python/__pycache__/
+python/*.pyc
+python/**/__pycache__/
+python/**/*.pyc
+
 # OS
 .DS_Store
 Thumbs.db
