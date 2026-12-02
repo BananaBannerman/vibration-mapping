@@ -32,6 +32,10 @@
 // =============================================================================
 
 
+// to do 
+// Rename MQTT Client name
+
+
 // =============================================================================
 // Library
 // =============================================================================
@@ -282,7 +286,7 @@ void connectMQTT() {
 
   Serial.print("Connecting to MQTT Broker...");
 
-  if (mqttClient.connect("ESP32_Vibration_Sensor")) {
+  if (mqttClient.connect("ESP32")) {
     Serial.println("connected");
   } else {
     Serial.print("failed, state=");
