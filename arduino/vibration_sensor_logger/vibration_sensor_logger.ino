@@ -36,11 +36,13 @@
 // Library
 // =============================================================================
 
+#include "secrets.h"
+#include <WiFi.h>
+#include <PubSubClient.h>
 #include <Wire.h>
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_Sensor.h>
 #include <RTClib.h>
-
 
 // =============================================================================
 // I2C Configuration
@@ -57,7 +59,6 @@
 #define RTC_SCL 26
 #define RTC_I2C_FREQ 100000
 
-
 // =============================================================================
 // Sensor Configuration
 // =============================================================================
@@ -73,14 +74,12 @@ const int ad0Pins[SENSOR_COUNT] = {
 // MPU6050 Objects
 Adafruit_MPU6050 mpu[SENSOR_COUNT];
 
-
 // =============================================================================
 // RTC Configuration
 // =============================================================================
 
 // RTC Object
 RTC_DS3231 rtc;
-
 
 // =============================================================================
 // Measurement Configuration
@@ -92,6 +91,18 @@ RTC_DS3231 rtc;
 // Sampling Interval: 10 ms
 #define SAMPLE_INTERVAL_US (1000000UL / SAMPLING_FREQ)
 
+// =============================================================================
+// MQTT Configuration
+// =============================================================================
+
+const char* MQTT_TOPIC = "vibration/data";
+
+WiFiClient wifiClient;
+PubSubClient mqttClient(wifiClient);
+
+// MQTT publishing interval
+#define MQTT_PUBLISH_INTERVAL_MS 1000
+unsigned long previousMqttPublish = 0;
 
 // =============================================================================
 // Sensor Data
@@ -110,7 +121,6 @@ struct SensorData {
 // Sensor Data Storage
 SensorData sensorData[SENSOR_COUNT];
 
-
 // =============================================================================
 // Global Variables
 // =============================================================================
@@ -120,7 +130,6 @@ DateTime measurementTime;
 
 // Sampling Timer
 unsigned long previousTime = 0;
-
 
 // =============================================================================
 // AD0 Control
@@ -142,7 +151,6 @@ void selectSensor(int index) {
   // Wait for I2C address switching
   delayMicroseconds(200);
 }
-
 
 // =============================================================================
 // RTC Initialization
@@ -167,7 +175,6 @@ void initializeRTC() {
 
   Serial.println("DS3231 initialized.");
 }
-
 
 // =============================================================================
 // MPU6050 Initialization
@@ -216,7 +223,6 @@ void initializeSensors() {
   Serial.println("All MPU6050 sensors initialized.");
 }
 
-
 // =============================================================================
 // Sensor Data Acquisition
 // =============================================================================
@@ -247,6 +253,94 @@ void readSensor(int index) {
   allAD0Low();
 }
 
+// =====================================================
+// Wi-Fi Initialization
+// =====================================================
+void initializeWiFi() {
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  Serial.print("Connecting to Wi-Fi");
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  Serial.println();
+  Serial.println("Wi-Fi connected");
+  Serial.print("ESP32 IP address: ");
+  Serial.println(WiFi.localIP());
+}
+
+// =====================================================
+// MQTT Connection
+// =====================================================
+void connectMQTT() {
+  if (mqttClient.connected()) {
+    return;
+  }
+
+  Serial.print("Connecting to MQTT Broker...");
+
+  if (mqttClient.connect("ESP32_Vibration_Sensor")) {
+    Serial.println("connected");
+  } else {
+    Serial.print("failed, state=");
+    Serial.println(mqttClient.state());
+  }
+}
+
+// =====================================================
+// MQTT Data Publishing
+// =====================================================
+void publishSensorData() {
+  if (!mqttClient.connected()) {
+    return;
+  }
+
+  char payload[512];
+
+  int length = snprintf(
+    payload,
+    sizeof(payload),
+    "{\"timestamp\":%lu,\"sensors\":[",
+    measurementTime.unixtime()
+  );
+
+  for (int i = 0; i < SENSOR_COUNT; i++) {
+    length += snprintf(
+      payload + length,
+      sizeof(payload) - length,
+      "%s{\"id\":%d,\"ax\":%.3f,\"ay\":%.3f,\"az\":%.3f,\"gx\":%.3f,\"gy\":%.3f,\"gz\":%.3f}",
+      (i == 0) ? "" : ",",
+      i + 1,
+      sensorData[i].ax,
+      sensorData[i].ay,
+      sensorData[i].az,
+      sensorData[i].gx,
+      sensorData[i].gy,
+      sensorData[i].gz
+    );
+
+    if (length >= sizeof(payload)) {
+      Serial.println("MQTT payload buffer overflow");
+      return;
+    }
+  }
+
+  length += snprintf(
+    payload + length,
+    sizeof(payload) - length,
+    "]}"
+  );
+
+  if (length >= sizeof(payload)) {
+    Serial.println("MQTT payload buffer overflow");
+    return;
+  }
+
+  mqttClient.publish(MQTT_TOPIC, payload);
+}
 
 // =============================================================================
 // Setup
@@ -279,15 +373,35 @@ void setup() {
   // Initialize sampling timer
   previousTime = micros();
 
+  // Wi-Fi initialization
+  initializeWiFi();
+
+  // MQTT initialization
+  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+  mqttClient.setBufferSize(512);
+  connectMQTT();
+
   Serial.println("Measurement system ready.");
 }
-
 
 // =============================================================================
 // Main Loop
 // =============================================================================
 
 void loop() {
+
+  // Maintain MQTT connection
+  mqttClient.loop();
+
+  // Reconnect to MQTT Broker if disconnected
+  static unsigned long lastReconnectAttempt = 0;
+
+  if (!mqttClient.connected()) {
+    if (millis() - lastReconnectAttempt >= 5000) {
+      lastReconnectAttempt = millis();
+      connectMQTT();
+    }
+  }
 
   unsigned long currentTime = micros();
 
@@ -302,6 +416,12 @@ void loop() {
     // Read all sensors sequentially
     for (int i = 0; i < SENSOR_COUNT; i++) {
       readSensor(i);
+    }
+
+    // Publish sensor data every 1000 ms
+    if (millis() - previousMqttPublish >= MQTT_PUBLISH_INTERVAL_MS) {
+      previousMqttPublish = millis();
+      publishSensorData();
     }
 
     // =========================================================================
