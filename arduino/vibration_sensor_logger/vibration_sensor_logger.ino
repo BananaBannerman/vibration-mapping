@@ -67,13 +67,13 @@
 // Sensor Configuration
 // =============================================================================
 
-#define SENSOR_COUNT 2
+#define SENSOR_COUNT 5
 
 // AD0 Control GPIO Pins
 const int ad0Pins[SENSOR_COUNT] = {
-  13, 14
+  // 13, 14, 27, 32, 33
+  13, 14, 27, 32, 33
 };
-// 13, 14, 27, 32, 33
 
 // MPU6050 Objects
 Adafruit_MPU6050 mpu[SENSOR_COUNT];
