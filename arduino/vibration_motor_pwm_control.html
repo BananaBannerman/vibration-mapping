@@ -1,0 +1,58 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Vibration Motor PWM Control</title>
+  <script src="https://unpkg.com/obniz/obniz.js"></script>
+</head>
+<body>
+  <h2>Vibration Motor PWM Control</h2>
+
+  <p id="status">Connecting...</p>
+  <p id="current">Output: 0%</p>
+
+  <button onclick="setPower(0)">OFF</button>
+  <button onclick="setPower(25)">25%</button>
+  <button onclick="setPower(50)">50%</button>
+  <button onclick="setPower(75)">75%</button>
+  <button onclick="setPower(100)">100%</button>
+
+  <script>
+    const obniz = new Obniz("9521-2092");
+
+    let pwm;
+
+    obniz.onconnect = function() {
+      // PWMチャンネルを取得
+      pwm = obniz.getFreePwm();
+
+      // IO0からPWM出力を開始
+      pwm.start({ io: 0 });
+
+      // PWM周波数を1000Hzに設定
+      pwm.freq(1000);
+
+      // 初期状態は停止
+      pwm.duty(0);
+
+      document.getElementById("status").textContent =
+        "Connected!";
+
+      console.log("PWM Ready");
+    };
+
+    // 振動強度の設定
+    function setPower(power) {
+      if (!pwm) return;
+
+      pwm.duty(power);
+
+      document.getElementById("current").textContent =
+        "Output: " + power + "%";
+
+      console.log("PWM Duty: " + power + "%");
+    }
+  </script>
+</body>
+</html>
