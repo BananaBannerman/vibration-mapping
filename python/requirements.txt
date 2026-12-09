@@ -15,6 +15,7 @@ colorama==0.4.6
 comm==0.2.3
 debugpy==1.8.22
 defusedxml==0.7.1
+et_xmlfile==2.0.0
 executing==2.3.0
 fastjsonschema==2.22.3
 fqdn==1.6.0
@@ -53,6 +54,7 @@ nest-asyncio2==1.7.4
 notebook==7.6.5
 notebook_shim==0.2.4
 numpy==2.5.5
+openpyxl==3.1.5
 packaging==26.4
 paho-mqtt==2.2.0
 pandas==3.1.2

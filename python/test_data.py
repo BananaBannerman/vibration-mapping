@@ -1,44 +1,74 @@
 import json
-from data_processor import process_mqtt_data
+import random
+import time
 
 
-# Sample MQTT payload
-test_payload = {
-    "timestamp": 1796252156,
-    "sensors": [
-        {
-            "id": 1,
-            "ax": 0.017,
-            "ay": -0.041,
-            "az": 9.009,
-            "gx": -0.013,
-            "gy": -0.002,
-            "gz": -0.007
-        },
-        {
-            "id": 2,
-            "ax": -1.226,
-            "ay": -0.299,
-            "az": 9.402,
-            "gx": -0.023,
-            "gy": 0.005,
-            "gz": -0.018
-        }
-    ]
-}
+# Configuration
+SENSOR_COUNT = 5
+OUTPUT_FILE = "test_vibration_data.json"
 
 
-# Convert dictionary to JSON string
-payload = json.dumps(test_payload)
+def generate_sensor_data(sensor_id):
+    """
+    Generate dummy MPU6050 sensor data.
+    Sensor 5 simulates vibration.
+    """
 
-# Process data
-results = process_mqtt_data(payload)
+    if sensor_id == 5:
+        # Vibration detected
+        ax = random.uniform(-3.0, 3.0)
+        ay = random.uniform(-3.0, 3.0)
+        az = random.uniform(7.0, 12.0)
 
-# Display results
-for result in results:
-    print("------------------------------")
-    print(f"Sensor ID: {result['sensor_id']}")
-    print(f"Acceleration Magnitude: "
-          f"{result['acceleration_magnitude']:.3f} m/s^2")
-    print(f"Gyroscope Magnitude: "
-          f"{result['gyroscope_magnitude']:.3f} deg/s")
+        gx = random.uniform(-2.0, 2.0)
+        gy = random.uniform(-2.0, 2.0)
+        gz = random.uniform(-2.0, 2.0)
+
+    else:
+        # Normal condition
+        ax = random.uniform(-0.05, 0.05)
+        ay = random.uniform(-0.05, 0.05)
+        az = random.uniform(9.75, 9.85)
+
+        gx = random.uniform(-0.01, 0.01)
+        gy = random.uniform(-0.01, 0.01)
+        gz = random.uniform(-0.01, 0.01)
+
+    return {
+        "id": sensor_id,
+        "ax": round(ax, 3),
+        "ay": round(ay, 3),
+        "az": round(az, 3),
+        "gx": round(gx, 3),
+        "gy": round(gy, 3),
+        "gz": round(gz, 3)
+    }
+
+
+def generate_data():
+    """
+    Generate one set of sensor data.
+    """
+
+    return {
+        "timestamp": int(time.time()),
+        "sensors": [
+            generate_sensor_data(sensor_id)
+            for sensor_id in range(1, SENSOR_COUNT + 1)
+        ]
+    }
+
+
+def main():
+    # Generate dummy data
+    data = generate_data()
+
+    # Save as JSON
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=4)
+
+    print(f"Dummy data generated: {OUTPUT_FILE}")
+
+
+if __name__ == "__main__":
+    main()

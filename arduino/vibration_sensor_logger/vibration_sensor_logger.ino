@@ -67,12 +67,12 @@
 // Sensor Configuration
 // =============================================================================
 
-#define SENSOR_COUNT 5
+#define SENSOR_COUNT 2
 
 // AD0 Control GPIO Pins
 const int ad0Pins[SENSOR_COUNT] = {
   // 13, 14, 27, 32, 33
-  13, 14, 27, 32, 33
+  13, 14
 };
 
 // MPU6050 Objects
@@ -120,6 +120,9 @@ struct SensorData {
   float gx;
   float gy;
   float gz;
+
+  // Read start offset from the measurement cycle
+  uint32_t offset_us;
 };
 
 // Sensor Data Storage
@@ -231,10 +234,13 @@ void initializeSensors() {
 // Sensor Data Acquisition
 // =============================================================================
 
-void readSensor(int index) {
+void readSensor(int index, uint32_t cycleStartUs) {
 
   // Select the target sensor (address 0x69)
   selectSensor(index);
+
+  // Record sensor read start offset
+  sensorData[index].offset_us = micros() - cycleStartUs;
 
   sensors_event_t accel;
   sensors_event_t gyro;
@@ -302,7 +308,7 @@ void publishSensorData() {
     return;
   }
 
-  char payload[512];
+  char payload[1024];
 
   int length = snprintf(
     payload,
@@ -315,7 +321,7 @@ void publishSensorData() {
     length += snprintf(
       payload + length,
       sizeof(payload) - length,
-      "%s{\"id\":%d,\"ax\":%.3f,\"ay\":%.3f,\"az\":%.3f,\"gx\":%.3f,\"gy\":%.3f,\"gz\":%.3f}",
+      "%s{\"id\":%d,\"ax\":%.3f,\"ay\":%.3f,\"az\":%.3f,\"gx\":%.3f,\"gy\":%.3f,\"gz\":%.3f,\"offset_us\":%lu}",
       (i == 0) ? "" : ",",
       i + 1,
       sensorData[i].ax,
@@ -323,7 +329,8 @@ void publishSensorData() {
       sensorData[i].az,
       sensorData[i].gx,
       sensorData[i].gy,
-      sensorData[i].gz
+      sensorData[i].gz,
+      (unsigned long)sensorData[i].offset_us
     );
 
     if (length >= sizeof(payload)) {
@@ -382,7 +389,7 @@ void setup() {
 
   // MQTT initialization
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
-  mqttClient.setBufferSize(512);
+  mqttClient.setBufferSize(1024);
   connectMQTT();
 
   Serial.println("Measurement system ready.");
@@ -417,9 +424,12 @@ void loop() {
     // Get RTC timestamp for this measurement cycle
     measurementTime = rtc.now();
 
+    // Record the start time of this measurement cycle
+    uint32_t cycleStartUs = micros();
+
     // Read all sensors sequentially
     for (int i = 0; i < SENSOR_COUNT; i++) {
-      readSensor(i);
+      readSensor(i, cycleStartUs);
     }
 
     // Publish sensor data every 1000 ms
@@ -436,43 +446,48 @@ void loop() {
     // with serial output disabled
     // =========================================================================
 
-    Serial.println("===================================");
+    // Serial.println("===================================");
 
-    Serial.print("Time: ");
-    Serial.print(measurementTime.timestamp());
-    Serial.print(" | ");
+    // Serial.print("Time: ");
+    // Serial.print(measurementTime.timestamp());
+    // Serial.print(" | ");
     
-    Serial.print("Micros: ");
-    Serial.println(currentTime);
+    // Serial.print("Micros: ");
+    // Serial.println(currentTime);
 
-    for (int i = 0; i < SENSOR_COUNT; i++) {
+    // for (int i = 0; i < SENSOR_COUNT; i++) {
 
-      Serial.print("Sensor ");
-      Serial.print(i + 1);
+    //   Serial.print("Sensor ");
+    //   Serial.print(i + 1);
 
-      // Accelerometer
-      Serial.print(" | AX ");
-      Serial.print(sensorData[i].ax, 3);
+    //   // Read start offset
+    //   Serial.print(" | Offset ");
+    //   Serial.print(sensorData[i].offset_us);
+    //   Serial.print(" us");
 
-      Serial.print(" | AY ");
-      Serial.print(sensorData[i].ay, 3);
+    //   // Accelerometer
+    //   Serial.print(" | AX ");
+    //   Serial.print(sensorData[i].ax, 3);
 
-      Serial.print(" | AZ ");
-      Serial.print(sensorData[i].az, 3);
+    //   Serial.print(" | AY ");
+    //   Serial.print(sensorData[i].ay, 3);
 
-      // Gyroscope
-      Serial.print(" | GX ");
-      Serial.print(sensorData[i].gx, 3);
+    //   Serial.print(" | AZ ");
+    //   Serial.print(sensorData[i].az, 3);
 
-      Serial.print(" | GY ");
-      Serial.print(sensorData[i].gy, 3);
+    //   // Gyroscope
+    //   Serial.print(" | GX ");
+    //   Serial.print(sensorData[i].gx, 3);
 
-      Serial.print(" | GZ ");
-      Serial.println(sensorData[i].gy, 3);
-    }
+    //   Serial.print(" | GY ");
+    //   Serial.print(sensorData[i].gy, 3);
+
+    //   Serial.print(" | GZ ");
+    //   Serial.println(sensorData[i].gy, 3);
+    // }
 
     // Debug output interval
-    delay(1000);
+    // delay(1000);
   }
 }
 
