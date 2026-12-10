@@ -59,7 +59,9 @@ def on_message(client, userdata, msg):
         # Display processed sensor data
         for sensor in processed_data:
 
-            print(f"\nSensor ID: {sensor['sensor_id']}")
+            print(f"\nModule ID: {sensor['module_id']}")
+            
+            print(f"Sensor ID: {sensor['sensor_id']}")
 
             print(
                 f"Offset: {sensor['offset_us']} us "
@@ -82,12 +84,12 @@ def on_message(client, userdata, msg):
 
             print(
                 f"Acceleration Magnitude: "
-                f"{sensor['acceleration_magnitude']:.3f} m/s^2"
+                f"{sensor['acc_mag']:.3f} m/s^2"
             )
 
             print(
                 f"Gyroscope Magnitude: "
-                f"{sensor['gyroscope_magnitude']:.3f} rad/s"
+                f"{sensor['gyro_mag']:.3f} rad/s"
             )
 
         # Export data to Excel

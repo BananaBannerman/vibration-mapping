@@ -67,6 +67,8 @@
 // Sensor Configuration
 // =============================================================================
 
+// Modele ID (1-5)
+#define MODULE_ID 1
 #define SENSOR_COUNT 2
 
 // AD0 Control GPIO Pins
@@ -292,8 +294,13 @@ void connectMQTT() {
 
   Serial.print("Connecting to MQTT Broker...");
 
-  if (mqttClient.connect("ESP32")) {
-    Serial.println("connected");
+  // Generate MQTT Client ID
+  char mqttClientId[32];
+  snprintf(mqttClientId, sizeof(mqttClientId), "ESP32Client_%d", MODULE_ID);
+
+  if (mqttClient.connect(mqttClientId)) {
+    Serial.print("connected: ");
+    Serial.println(mqttClientId);
   } else {
     Serial.print("failed, state=");
     Serial.println(mqttClient.state());
@@ -311,10 +318,11 @@ void publishSensorData() {
   char payload[1024];
 
   int length = snprintf(
-    payload,
-    sizeof(payload),
-    "{\"timestamp\":%lu,\"sensors\":[",
-    measurementTime.unixtime()
+  payload,
+  sizeof(payload),
+  "{\"timestamp\":%lu,\"module_id\":%d,\"sensors\":[",
+  measurementTime.unixtime(),
+  MODULE_ID
   );
 
   for (int i = 0; i < SENSOR_COUNT; i++) {
@@ -446,45 +454,48 @@ void loop() {
     // with serial output disabled
     // =========================================================================
 
-    // Serial.println("===================================");
+    Serial.println("===================================");
 
-    // Serial.print("Time: ");
-    // Serial.print(measurementTime.timestamp());
-    // Serial.print(" | ");
+    Serial.print("Time: ");
+    Serial.print(measurementTime.timestamp());
+    Serial.print(" | ");
     
-    // Serial.print("Micros: ");
-    // Serial.println(currentTime);
+    Serial.print("Micros: ");
+    Serial.println(currentTime);
 
-    // for (int i = 0; i < SENSOR_COUNT; i++) {
+    Serial.print("Module ID: ");
+    Serial.println(MODULE_ID);
 
-    //   Serial.print("Sensor ");
-    //   Serial.print(i + 1);
+    for (int i = 0; i < SENSOR_COUNT; i++) {
 
-    //   // Read start offset
-    //   Serial.print(" | Offset ");
-    //   Serial.print(sensorData[i].offset_us);
-    //   Serial.print(" us");
+      Serial.print("Sensor ");
+      Serial.print(i + 1);
 
-    //   // Accelerometer
-    //   Serial.print(" | AX ");
-    //   Serial.print(sensorData[i].ax, 3);
+      // Read start offset
+      Serial.print(" | Offset ");
+      Serial.print(sensorData[i].offset_us);
+      Serial.print(" us");
 
-    //   Serial.print(" | AY ");
-    //   Serial.print(sensorData[i].ay, 3);
+      // Accelerometer
+      Serial.print(" | AX ");
+      Serial.print(sensorData[i].ax, 3);
 
-    //   Serial.print(" | AZ ");
-    //   Serial.print(sensorData[i].az, 3);
+      Serial.print(" | AY ");
+      Serial.print(sensorData[i].ay, 3);
 
-    //   // Gyroscope
-    //   Serial.print(" | GX ");
-    //   Serial.print(sensorData[i].gx, 3);
+      Serial.print(" | AZ ");
+      Serial.print(sensorData[i].az, 3);
 
-    //   Serial.print(" | GY ");
-    //   Serial.print(sensorData[i].gy, 3);
+      // Gyroscope
+      Serial.print(" | GX ");
+      Serial.print(sensorData[i].gx, 3);
 
-    //   Serial.print(" | GZ ");
-    //   Serial.println(sensorData[i].gy, 3);
-    // }
+      Serial.print(" | GY ");
+      Serial.print(sensorData[i].gy, 3);
+
+      Serial.print(" | GZ ");
+      Serial.println(sensorData[i].gy, 3);
+    }
 
     // Debug output interval
     // delay(1000);

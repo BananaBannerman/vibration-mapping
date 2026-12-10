@@ -19,6 +19,9 @@ def process_mqtt_data(payload):
     # Get timestamp
     timestamp = data["timestamp"]
 
+    # Get module ID
+    module_id = int(data["module_id"])
+
     # Get sensor data
     sensors = data["sensors"]
 
@@ -70,6 +73,7 @@ def process_mqtt_data(payload):
         # Store processed data
         processed_data.append({
             "timestamp": timestamp,
+            "module_id": module_id,
             "sensor_id": sensor_id,
 
             "offset_us": offset_us,
@@ -83,8 +87,8 @@ def process_mqtt_data(payload):
             "gy": gy,
             "gz": gz,
 
-            "acceleration_magnitude": acceleration_magnitude,
-            "gyroscope_magnitude": gyroscope_magnitude
+            "acc_mag": acceleration_magnitude,
+            "gyro_mag": gyroscope_magnitude
         })
 
     return processed_data
@@ -109,6 +113,7 @@ def export_to_excel(
 
     headers = [
         "timestamp",
+        "module_id",
         "sensor_id",
         "offset_us",
         "offset_ms",
@@ -138,6 +143,7 @@ def export_to_excel(
     for row in processed_data:
         worksheet.append([
             row["timestamp"],
+            row["module_id"],
             row["sensor_id"],
             row["offset_us"],
             row["offset_ms"],
@@ -147,8 +153,8 @@ def export_to_excel(
             row["gx"],
             row["gy"],
             row["gz"],
-            row["acceleration_magnitude"],
-            row["gyroscope_magnitude"]
+            row["acc_mag"],
+            row["gyro_mag"]
         ])
 
     # Save workbook
