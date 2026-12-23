@@ -1,43 +1,6 @@
 // =============================================================================
 // Project: Multi-Sensor Vibration Measurement System
-// 
-// Description:
-// This program reads vibration data from five MPU6050 sensors
-// connected to a single ESP32 using a shared I2C bus.
-//
-// Each sensor's I2C address is switched between 0x68 and 0x69
-// by controlling its AD0 pin through individual GPIO pins.
-//
-// Only one sensor is assigned address 0x69 at a time.
-// The ESP32 sequentially selects each sensor and reads
-// its accelerometer and gyroscope data.
-//
-// Measurement Configuration:
-// - Microcontroller: ESP32
-// - Sensors: 5 x MPU6050
-// - I2C Address: 0x69 (selected sensor)
-// - I2C Communication: 400 kHz
-// - Sampling Frequency: 100 Hz
-//
-// Pin Configuration:
-// - MPU6050 SDA: GPIO 21
-// - MPU6050 SCL: GPIO 22
-// - AD0 Control: GPIO 13, 14, 27, 32, 33
-// - RTC SDA: GPIO 25
-// - RTC SCL: GPIO 26
-//
-// Note:
-// Sensor data is temporarily stored in memory.
-// RTC synchronization and MQTT transmission will be implemented separately.
-// =============================================================================
-
-
-// to do 
-// Rename MQTT Client name
-
-
-// =============================================================================
-// Library
+// 5 x MPU6050 per ESP32, 100 Hz sampling, 10 samples per MQTT packet
 // =============================================================================
 
 #include "secrets.h"
@@ -47,136 +10,136 @@
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_Sensor.h>
 #include <RTClib.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 
 // =============================================================================
 // I2C Configuration
 // =============================================================================
 
-// I2C Bus 0: MPU6050
 #define MPU_SDA 21
 #define MPU_SCL 22
 #define MPU_I2C_FREQ 400000
 #define MPU_ADDR 0x69
 
-// I2C Bus 1: DS3231
 #define RTC_SDA 25
 #define RTC_SCL 26
 #define RTC_I2C_FREQ 100000
 
 // =============================================================================
-// Sensor Configuration
+// Module / Sensor Configuration
 // =============================================================================
 
-// Modele ID (1-5)
-#define MODULE_ID 2
+// Change this value for each ESP32: 1, 2, 3, 4, or 5.
+#define MODULE_ID 1
 #define SENSOR_COUNT 5
 
-// AD0 Control GPIO Pins
-const int ad0Pins[SENSOR_COUNT] = {
-  // 13, 14, 27, 32, 33
-  13, 14, 27, 32, 33
-};
+#if MODULE_ID == 1
+  #define SYNC_PIN 23
+#else
+  #define SYNC_PIN 34
+#endif
 
-// MPU6050 Objects
-Adafruit_MPU6050 mpu[SENSOR_COUNT];
-
-// =============================================================================
-// RTC Configuration
-// =============================================================================
-
-// RTC Object
-RTC_DS3231 rtc;
+const int ad0Pins[SENSOR_COUNT] = {13, 14, 27, 32, 33};
 
 // =============================================================================
-// Measurement Configuration
+// Sampling / MQTT Configuration
 // =============================================================================
 
-// Sampling Frequency: 100 Hz
 #define SAMPLING_FREQ 100
-
-// Sampling Interval: 10 ms
 #define SAMPLE_INTERVAL_US (1000000UL / SAMPLING_FREQ)
 
-// =============================================================================
-// MQTT Configuration
-// =============================================================================
+// 10 samples = 100 ms of data per MQTT packet.
+#define SAMPLES_PER_PACKET 10
+
+// MQTT payload buffer. Increase only if the payload-overflow message appears.
+#define MQTT_PAYLOAD_SIZE 8192
 
 const char* MQTT_TOPIC = "vibration/data";
 
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
 
-// MQTT publishing interval
-#define MQTT_PUBLISH_INTERVAL_MS 1000
-unsigned long previousMqttPublish = 0;
-
 // =============================================================================
-// Sensor Data
+// Data Structures
 // =============================================================================
 
 struct SensorData {
   float ax;
   float ay;
   float az;
-
   float gx;
   float gy;
   float gz;
-
-  // Read start offset from the measurement cycle
   uint32_t offset_us;
 };
 
-// Sensor Data Storage
-SensorData sensorData[SENSOR_COUNT];
+struct SampleRecord {
+  uint32_t sample_id;
+  uint32_t elapsed_us;  // Elapsed time from the synchronization edge
+  SensorData sensors[SENSOR_COUNT];
+};
+
+struct SampleBatch {
+  uint32_t timestamp;   // DS3231 Unix timestamp at the start of this packet
+  SampleRecord samples[SAMPLES_PER_PACKET];
+};
+
+Adafruit_MPU6050 mpu[SENSOR_COUNT];
+RTC_DS3231 rtc;
+
+SensorData currentSensorData[SENSOR_COUNT];
+
+QueueHandle_t sampleQueue = nullptr;
+SampleBatch currentBatch;
+uint8_t batchIndex = 0;
+uint32_t nextSampleId = 0;
+uint32_t droppedBatches = 0;
 
 // =============================================================================
-// Global Variables
+// Timing / Synchronization
 // =============================================================================
 
-// Measurement Timestamp
-DateTime measurementTime;
+volatile bool syncReceived = false;
+volatile uint32_t syncStartUs = 0;
+bool measurementStarted = false;
+uint32_t previousTime = 0;
 
-// Sampling Timer
-unsigned long previousTime = 0;
+void IRAM_ATTR onSyncSignal() {
+  if (!syncReceived) {
+    syncStartUs = micros();
+    syncReceived = true;
+  }
+}
 
 // =============================================================================
 // AD0 Control
 // =============================================================================
 
-// Set all AD0 pins to LOW
 void allAD0Low() {
   for (int i = 0; i < SENSOR_COUNT; i++) {
     digitalWrite(ad0Pins[i], LOW);
   }
 }
 
-// Selected a sensor by setting its AD0 pin to HIGH
 void selectSensor(int index) {
   allAD0Low();
-
   digitalWrite(ad0Pins[index], HIGH);
-
-  // Wait for I2C address switching
   delayMicroseconds(200);
 }
 
 // =============================================================================
-// RTC Initialization
+// RTC / MPU6050 Initialization
 // =============================================================================
 
 void initializeRTC() {
-
   Serial.println("Initializing DS3231...");
-  
+
   if (!rtc.begin(&Wire1)) {
     Serial.println("DS3231 initialization failed!");
-    while (1) {
-      delay(100);
-    }
+    while (true) delay(100);
   }
-  
-  // Set RTC time if power was lost
+
   if (rtc.lostPower()) {
     rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
     Serial.println("RTC time adjusted to compile time.");
@@ -185,47 +148,28 @@ void initializeRTC() {
   Serial.println("DS3231 initialized.");
 }
 
-// =============================================================================
-// MPU6050 Initialization
-// =============================================================================
-
 void initializeSensors() {
-
   Serial.println("Initializing MPU6050 sensors...");
 
   for (int i = 0; i < SENSOR_COUNT; i++) {
-
-    // Select the sensor
     selectSensor(i);
 
-    // Initialize the selected sensor at address 0x69
     if (!mpu[i].begin(MPU_ADDR, &Wire)) {
-
       Serial.print("MPU6050 #");
       Serial.print(i + 1);
       Serial.println(" initialization failed!");
-
-      while (1) {
-        delay(100);
-      }
+      while (true) delay(100);
     }
 
-    // Accelerometer range: +/- 8G
     mpu[i].setAccelerometerRange(MPU6050_RANGE_8_G);
-
-    // Gyroscope range: +/- 500 deg/s
     mpu[i].setGyroRange(MPU6050_RANGE_500_DEG);
-
-    // Digital Low Pass Filter: 44 Hz
     mpu[i].setFilterBandwidth(MPU6050_BAND_44_HZ);
 
     Serial.print("MPU6050 #");
     Serial.print(i + 1);
     Serial.println(" initialized.");
 
-    // Reset all AD0
     allAD0Low();
-
     delay(10);
   }
 
@@ -233,46 +177,39 @@ void initializeSensors() {
 }
 
 // =============================================================================
-// Sensor Data Acquisition
+// Sensor Acquisition
 // =============================================================================
 
 void readSensor(int index, uint32_t cycleStartUs) {
-
-  // Select the target sensor (address 0x69)
   selectSensor(index);
 
-  // Record sensor read start offset
-  sensorData[index].offset_us = micros() - cycleStartUs;
+  currentSensorData[index].offset_us = micros() - cycleStartUs;
 
   sensors_event_t accel;
   sensors_event_t gyro;
   sensors_event_t temp;
 
-  // Read accelerometer and gyroscope data
   mpu[index].getEvent(&accel, &gyro, &temp);
 
-  // Store accelerometer data
-  sensorData[index].ax = accel.acceleration.x;
-  sensorData[index].ay = accel.acceleration.y;
-  sensorData[index].az = accel.acceleration.z;
+  currentSensorData[index].ax = accel.acceleration.x;
+  currentSensorData[index].ay = accel.acceleration.y;
+  currentSensorData[index].az = accel.acceleration.z;
 
-  // Store gyroscope data
-  sensorData[index].gx = gyro.gyro.x;
-  sensorData[index].gy = gyro.gyro.y;
-  sensorData[index].gz = gyro.gyro.z;
+  currentSensorData[index].gx = gyro.gyro.x;
+  currentSensorData[index].gy = gyro.gyro.y;
+  currentSensorData[index].gz = gyro.gyro.z;
 
-  // Reset all AD0 pins
   allAD0Low();
 }
 
-// =====================================================
-// Wi-Fi Initialization
-// =====================================================
+// =============================================================================
+// Wi-Fi / MQTT
+// =============================================================================
+
 void initializeWiFi() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   Serial.print("Connecting to Wi-Fi");
-
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
@@ -284,20 +221,13 @@ void initializeWiFi() {
   Serial.println(WiFi.localIP());
 }
 
-// =====================================================
-// MQTT Connection
-// =====================================================
 void connectMQTT() {
-  if (mqttClient.connected()) {
-    return;
-  }
+  if (mqttClient.connected()) return;
 
-  Serial.print("Connecting to MQTT Broker...");
-
-  // Generate MQTT Client ID
   char mqttClientId[32];
   snprintf(mqttClientId, sizeof(mqttClientId), "ESP32Client_%d", MODULE_ID);
 
+  Serial.print("Connecting to MQTT Broker...");
   if (mqttClient.connect(mqttClientId)) {
     Serial.print("connected: ");
     Serial.println(mqttClientId);
@@ -307,58 +237,110 @@ void connectMQTT() {
   }
 }
 
-// =====================================================
-// MQTT Data Publishing
-// =====================================================
-void publishSensorData() {
-  if (!mqttClient.connected()) {
-    return;
-  }
+// Build one JSON packet containing 10 samples x 5 sensors.
+bool buildPayload(const SampleBatch& batch, char* payload, size_t payloadSize) {
+  size_t length = 0;
 
-  char payload[1024];
-
-  int length = snprintf(
-  payload,
-  sizeof(payload),
-  "{\"timestamp\":%lu,\"module_id\":%d,\"sensors\":[",
-  measurementTime.unixtime(),
-  MODULE_ID
+  int written = snprintf(
+    payload,
+    payloadSize,
+    "{\"timestamp\":%lu,\"module_id\":%d,\"samples\":[",
+    (unsigned long)batch.timestamp,
+    MODULE_ID
   );
 
-  for (int i = 0; i < SENSOR_COUNT; i++) {
-    length += snprintf(
+  if (written < 0 || (size_t)written >= payloadSize) return false;
+  length = (size_t)written;
+
+  for (int s = 0; s < SAMPLES_PER_PACKET; s++) {
+    const SampleRecord& sample = batch.samples[s];
+
+    written = snprintf(
       payload + length,
-      sizeof(payload) - length,
-      "%s{\"id\":%d,\"ax\":%.3f,\"ay\":%.3f,\"az\":%.3f,\"gx\":%.3f,\"gy\":%.3f,\"gz\":%.3f,\"offset_us\":%lu}",
-      (i == 0) ? "" : ",",
-      i + 1,
-      sensorData[i].ax,
-      sensorData[i].ay,
-      sensorData[i].az,
-      sensorData[i].gx,
-      sensorData[i].gy,
-      sensorData[i].gz,
-      (unsigned long)sensorData[i].offset_us
+      payloadSize - length,
+      "%s{\"sample_id\":%lu,\"elapsed_us\":%lu,\"sensors\":[",
+      (s == 0) ? "" : ",",
+      (unsigned long)sample.sample_id,
+      (unsigned long)sample.elapsed_us
     );
 
-    if (length >= sizeof(payload)) {
-      Serial.println("MQTT payload buffer overflow");
-      return;
+    if (written < 0 || (size_t)written >= payloadSize - length) return false;
+    length += (size_t)written;
+
+    for (int i = 0; i < SENSOR_COUNT; i++) {
+      const SensorData& d = sample.sensors[i];
+
+      written = snprintf(
+        payload + length,
+        payloadSize - length,
+        "%s{\"id\":%d,\"ax\":%.3f,\"ay\":%.3f,\"az\":%.3f,"
+        "\"gx\":%.3f,\"gy\":%.3f,\"gz\":%.3f,\"offset_us\":%lu}",
+        (i == 0) ? "" : ",",
+        i + 1,
+        d.ax, d.ay, d.az,
+        d.gx, d.gy, d.gz,
+        (unsigned long)d.offset_us
+      );
+
+      if (written < 0 || (size_t)written >= payloadSize - length) return false;
+      length += (size_t)written;
     }
+
+    written = snprintf(payload + length, payloadSize - length, "]}");
+    if (written < 0 || (size_t)written >= payloadSize - length) return false;
+    length += (size_t)written;
   }
 
-  length += snprintf(
-    payload + length,
-    sizeof(payload) - length,
-    "]}"
-  );
+  written = snprintf(payload + length, payloadSize - length, "]}");
+  if (written < 0 || (size_t)written >= payloadSize - length) return false;
+  length += (size_t)written;
 
-  if (length >= sizeof(payload)) {
-    Serial.println("MQTT payload buffer overflow");
-    return;
+  return length < payloadSize;
+}
+
+// MQTT runs in its own task so a network publish does not block the sampling loop.
+// This task is the only task that calls PubSubClient methods.
+void mqttTask(void* parameter) {
+  static char payload[MQTT_PAYLOAD_SIZE];
+
+  for (;;) {
+    if (!mqttClient.connected()) {
+      connectMQTT();
+      vTaskDelay(pdMS_TO_TICKS(2000));
+      continue;
+    }
+
+    mqttClient.loop();
+
+    SampleBatch batch;
+    if (xQueueReceive(sampleQueue, &batch, pdMS_TO_TICKS(5)) == pdTRUE) {
+      if (!buildPayload(batch, payload, sizeof(payload))) {
+        Serial.println("MQTT payload buffer overflow; batch discarded.");
+      } else if (!mqttClient.publish(MQTT_TOPIC, payload)) {
+        Serial.println("MQTT publish failed; batch discarded.");
+      }
+    }
+
+    vTaskDelay(1);
   }
+}
 
-  mqttClient.publish(MQTT_TOPIC, payload);
+// =============================================================================
+// Synchronization Signal (Module 1 only)
+// =============================================================================
+
+void sendSyncSignal() {
+  Serial.println("Sending synchronization signal...");
+
+  // Record close to the rising edge; child modules timestamp the same edge.
+  syncStartUs = micros();
+  digitalWrite(SYNC_PIN, HIGH);
+  syncReceived = true;
+
+  delay(1);
+  digitalWrite(SYNC_PIN, LOW);
+
+  Serial.println("Synchronization signal sent.");
 }
 
 // =============================================================================
@@ -366,140 +348,136 @@ void publishSensorData() {
 // =============================================================================
 
 void setup() {
-
   Serial.begin(115200);
 
-  // Initialize AD0 control pins
+#if MODULE_ID == 1
+  pinMode(SYNC_PIN, OUTPUT);
+  digitalWrite(SYNC_PIN, LOW);
+#else
+  pinMode(SYNC_PIN, INPUT);
+  attachInterrupt(digitalPinToInterrupt(SYNC_PIN), onSyncSignal, RISING);
+#endif
+
+  // Initialize AD0 GPIOs before selecting any MPU6050.
   for (int i = 0; i < SENSOR_COUNT; i++) {
     pinMode(ad0Pins[i], OUTPUT);
     digitalWrite(ad0Pins[i], LOW);
   }
 
-  // Initialize I2C Bus 0 (MPU6050)
   Wire.begin(MPU_SDA, MPU_SCL, MPU_I2C_FREQ);
-
-  // Initialize I2C Bus 1 (DS3231)
   Wire1.begin(RTC_SDA, RTC_SCL, RTC_I2C_FREQ);
-
   delay(100);
 
-  // Initialize RTC
   initializeRTC();
-
-  // Initialize MPU6050 sensors
   initializeSensors();
 
-  // Initialize sampling timer
-  previousTime = micros();
-
-  // Wi-Fi initialization
   initializeWiFi();
 
-  // MQTT initialization
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
-  mqttClient.setBufferSize(1024);
-  connectMQTT();
+  if (!mqttClient.setBufferSize(MQTT_PAYLOAD_SIZE)) {
+    Serial.println("Failed to allocate MQTT buffer!");
+    while (true) delay(100);
+  }
+
+  // Queue holds up to 3 packets while the MQTT task transmits them.
+  sampleQueue = xQueueCreate(3, sizeof(SampleBatch));
+  if (sampleQueue == nullptr) {
+    Serial.println("Failed to create sample queue!");
+    while (true) delay(100);
+  }
+
+  // MQTT task runs separately from the sampling loop.
+  BaseType_t taskCreated = xTaskCreatePinnedToCore(
+    mqttTask,
+    "MQTT Task",
+    8192,
+    nullptr,
+    1,
+    nullptr,
+    0
+  );
+
+  if (taskCreated != pdPASS) {
+    Serial.println("Failed to create MQTT task!");
+    while (true) delay(100);
+  }
 
   Serial.println("Measurement system ready.");
+  Serial.println("Module 1: send 's' in Serial Monitor to start synchronization.");
 }
 
 // =============================================================================
-// Main Loop
+// Main Loop: 100 Hz Sampling
 // =============================================================================
 
 void loop() {
-
-  // Maintain MQTT connection
-  mqttClient.loop();
-
-  // Reconnect to MQTT Broker if disconnected
-  static unsigned long lastReconnectAttempt = 0;
-
-  if (!mqttClient.connected()) {
-    if (millis() - lastReconnectAttempt >= 5000) {
-      lastReconnectAttempt = millis();
-      connectMQTT();
+#if MODULE_ID == 1
+  if (!syncReceived && Serial.available() > 0) {
+    char command = Serial.read();
+    if (command == 's' || command == 'S') {
+      sendSyncSignal();
     }
   }
+#endif
 
-  unsigned long currentTime = micros();
+  if (!syncReceived) {
+    delay(1);
+    return;
+  }
 
-  // Execute measurement at 100 Hz
-  if (currentTime - previousTime >= SAMPLE_INTERVAL_US) {
+  if (!measurementStarted) {
+    noInterrupts();
+    uint32_t startTime = syncStartUs;
+    interrupts();
 
-    previousTime = currentTime;
+    previousTime = startTime;
+    measurementStarted = true;
+    Serial.println("Measurement started!");
+  }
 
-    // Get RTC timestamp for this measurement cycle
-    measurementTime = rtc.now();
+  uint32_t currentTime = micros();
 
-    // Record the start time of this measurement cycle
+  if ((uint32_t)(currentTime - previousTime) >= SAMPLE_INTERVAL_US) {
+    previousTime += SAMPLE_INTERVAL_US;
+
     uint32_t cycleStartUs = micros();
 
-    // Read all sensors sequentially
+    // Store the RTC timestamp once, at the start of each 10-sample packet.
+    if (batchIndex == 0) {
+      currentBatch.timestamp = rtc.now().unixtime();
+    }
+
     for (int i = 0; i < SENSOR_COUNT; i++) {
       readSensor(i, cycleStartUs);
     }
 
-    // Publish sensor data every 1000 ms
-    if (millis() - previousMqttPublish >= MQTT_PUBLISH_INTERVAL_MS) {
-      previousMqttPublish = millis();
-      publishSensorData();
-    }
-
-    // =========================================================================
-    // Serial Monitor Output
-    // Note:
-    // Serial output may affect the sampling frequency.
-    // The actual sampling frequency should be measured
-    // with serial output disabled
-    // =========================================================================
-
-    Serial.println("===================================");
-
-    Serial.print("Time: ");
-    Serial.print(measurementTime.timestamp());
-    Serial.print(" | ");
-    
-    Serial.print("Micros: ");
-    Serial.println(currentTime);
-
-    Serial.print("Module ID: ");
-    Serial.println(MODULE_ID);
+    SampleRecord& record = currentBatch.samples[batchIndex];
+    record.sample_id = nextSampleId++;
+    record.elapsed_us = cycleStartUs - syncStartUs;
 
     for (int i = 0; i < SENSOR_COUNT; i++) {
-
-      Serial.print("Sensor ");
-      Serial.print(i + 1);
-
-      // Read start offset
-      Serial.print(" | Offset ");
-      Serial.print(sensorData[i].offset_us);
-      Serial.print(" us");
-
-      // Accelerometer
-      Serial.print(" | AX ");
-      Serial.print(sensorData[i].ax, 3);
-
-      Serial.print(" | AY ");
-      Serial.print(sensorData[i].ay, 3);
-
-      Serial.print(" | AZ ");
-      Serial.print(sensorData[i].az, 3);
-
-      // Gyroscope
-      Serial.print(" | GX ");
-      Serial.print(sensorData[i].gx, 3);
-
-      Serial.print(" | GY ");
-      Serial.print(sensorData[i].gy, 3);
-
-      Serial.print(" | GZ ");
-      Serial.println(sensorData[i].gy, 3);
+      record.sensors[i] = currentSensorData[i];
     }
 
-    // Debug output interval
-    // delay(1000);
+    batchIndex++;
+
+    if (batchIndex >= SAMPLES_PER_PACKET) {
+      // Non-blocking queue write: sampling never waits for network transmission.
+      if (xQueueSend(sampleQueue, &currentBatch, 0) != pdTRUE) {
+        droppedBatches++;
+        Serial.print("WARNING: MQTT queue full. Dropped batches = ");
+        Serial.println(droppedBatches);
+      }
+
+      batchIndex = 0;
+    }
+
+    // Keep serial output low-rate to reduce timing disturbance.
+    if ((nextSampleId % 100) == 0) {
+      Serial.print("Samples acquired: ");
+      Serial.print(nextSampleId);
+      Serial.print(" | Dropped batches: ");
+      Serial.println(droppedBatches);
+    }
   }
 }
-
-
